@@ -7,6 +7,18 @@ process.stdout.on('error', (err) => {
 });
 
 const { dbRegistracionNET, dbSintecromDesa } = require("../config/database");
+
+
+
+
+const { enviarMailsCalidad } = require('../services/emailsCalidad');
+
+
+
+
+
+
+
 const maquinasData = require('../data/maquinas.json');
 const bcrypt = require("bcrypt"); 
 
@@ -6645,6 +6657,190 @@ const getCalidadRegistradaSlitter = async (req, res) => {
 
 // Guarda defectos (VB: btnConfirma_Click rama SLITTER)
 // SP_EliminarCalidad + SP_EditarAtadosRegistradosCalidad + SP_InsertarCalidad (13 params)
+
+
+
+
+
+
+
+
+
+
+// ============================================================================
+// CONTEXTOS DE EMAILS PARA SLITTER
+// ============================================================================
+// const getContextoEmailsSlitter = async (operacionId, loteIds) => {
+//     try {
+//         console.log(`🔍 [Email Slitter] Obteniendo contexto para op=${operacionId}`);
+
+//         // 1) Datos de la operación desde OperacionesCalipso
+//         const opRows = await dbRegistracionNET.raw(
+//             `SELECT Destino_Lote, Nro_Matching, Origen_Lote, Origen_Lote_ID,
+//                     Lote_IDS, ItemPedido_ID, Codigo_Producto, Sobrante
+//              FROM OperacionesCalipso WHERE Operacion_ID = ?`,
+//             [operacionId]
+//         );
+//         const opInfo = Array.isArray(opRows) ? opRows[0] : opRows;
+//         if (!opInfo) {
+//             console.warn(`⚠️ [Email Slitter] Operación ${operacionId} no encontrada en OperacionesCalipso`);
+//             return null;
+//         }
+
+//         const destinoLote = (opInfo.Destino_Lote || '').trim();
+//         const nroMatching = opInfo.Nro_Matching || opInfo.Nro_Operacion || '0';
+//         const itemPedidoId = opInfo.ItemPedido_ID || '';
+
+//         // 2) Kilos_Calidad desde Registracion
+//         let kilosCalidad = 0;
+//         let kilosSobreOrden = 0;
+//         try {
+//             const regRows = await dbRegistracionNET.raw(
+//                 `SELECT Kilos_Calidad, Kilos_Sobreorden
+//                  FROM Registracion
+//                  WHERE Operacion_ID = ? AND Lote_IDS = ? AND Sobrante = 0`,
+//                 [operacionId, loteIds || opInfo.Lote_IDS || '']
+//             );
+//             const reg = Array.isArray(regRows) ? regRows[0] : regRows;
+//             if (reg) {
+//                 kilosCalidad = parseFloat(reg.Kilos_Calidad || 0);
+//                 kilosSobreOrden = parseFloat(reg.Kilos_Sobreorden || 0);
+//             }
+//         } catch (e) {
+//             console.warn(`⚠️ [Email Slitter] No se pudieron obtener kilos de Registracion:`, e.message);
+//         }
+
+//         if (kilosCalidad === 0 && kilosSobreOrden > 0) {
+//             kilosCalidad = kilosSobreOrden;
+//         }
+
+//         const ctx = {
+//             itemPedidoId,
+//             destinoLote,
+//             nroMatching,
+//             kilosCalidad,
+//         };
+
+//         console.log(`✅ [Email Slitter] Contexto construido:`, ctx);
+//         return ctx;
+//     } catch (e) {
+//         console.error(`⚠️ [Email Slitter] Error construyendo contexto:`, e.message);
+//         return null;
+//     }
+// };
+
+
+
+
+
+
+const getContextoEmailsSlitter = async (operacionId, loteIds) => {
+    try {
+        console.log(`🔍 [Email Slitter] Obteniendo contexto para op=${operacionId}`);
+
+        // 1) Datos de la operación desde OperacionesCalipso
+        // ✅ CORRECCIÓN: Se eliminó 'Sobrante' del SELECT porque no existe en esta tabla.
+        const opRows = await dbRegistracionNET.raw(
+            `SELECT Destino_Lote, Nro_Matching, Origen_Lote, Origen_Lote_ID,
+                    Lote_IDS, ItemPedido_ID, Codigo_Producto
+             FROM OperacionesCalipso WHERE Operacion_ID = ?`,
+            [operacionId]
+        );
+        const opInfo = Array.isArray(opRows) ? opRows[0] : opRows;
+        if (!opInfo) {
+            console.warn(`⚠️ [Email Slitter] Operación ${operacionId} no encontrada en OperacionesCalipso`);
+            return null;
+        }
+
+        const destinoLote = (opInfo.Destino_Lote || '').trim();
+        const nroMatching = opInfo.Nro_Matching || opInfo.Nro_Operacion || '0';
+        const itemPedidoId = opInfo.ItemPedido_ID || '';
+
+        // 2) Kilos_Calidad desde Registracion
+        let kilosCalidad = 0;
+        let kilosSobreOrden = 0;
+        try {
+            const regRows = await dbRegistracionNET.raw(
+                `SELECT Kilos_Calidad, Kilos_Sobreorden
+                 FROM Registracion
+                 WHERE Operacion_ID = ? AND Lote_IDS = ? AND Sobrante = 0`,
+                [operacionId, loteIds || opInfo.Lote_IDS || '']
+            );
+            const reg = Array.isArray(regRows) ? regRows[0] : regRows;
+            if (reg) {
+                kilosCalidad = parseFloat(reg.Kilos_Calidad || 0);
+                kilosSobreOrden = parseFloat(reg.Kilos_Sobreorden || 0);
+            }
+        } catch (e) {
+            console.warn(`⚠️ [Email Slitter] No se pudieron obtener kilos de Registracion:`, e.message);
+        }
+
+        if (kilosCalidad === 0 && kilosSobreOrden > 0) {
+            kilosCalidad = kilosSobreOrden;
+        }
+
+        const ctx = {
+            itemPedidoId,
+            destinoLote,
+            nroMatching,
+            kilosCalidad,
+        };
+
+        console.log(`✅ [Email Slitter] Contexto construido:`, ctx);
+        return ctx;
+    } catch (e) {
+        console.error(`⚠️ [Email Slitter] Error construyendo contexto:`, e.message);
+        return null;
+    }
+};
+
+
+const getContextoEmailsSlitterSafe = async (operacionId, loteIds) => {
+    try {
+        return await getContextoEmailsSlitter(operacionId, loteIds);
+    } catch (e) {
+        console.error('⚠️ [Email Slitter] Error en contexto:', e.message);
+        return null;
+    }
+};
+
+const enviarMailsSlitterPostGuardado = async (operacionId, loteIds, defectos, ctxPrevia = null) => {
+    console.log(`🔍 [Email Slitter] === INICIO enviarMailsSlitterPostGuardado ===`);
+    try {
+        if (!defectos || defectos.length === 0) {
+            console.log(`⚠️ [Email Slitter] Lista de defectos vacía, no se envían mails`);
+            return;
+        }
+
+        let ctx = ctxPrevia;
+        if (ctx) {
+            console.log(`✅ [Email Slitter] Usando contexto capturado ANTES de guardar:`, ctx);
+        } else {
+            console.log(`🔍 [Email Slitter] No hay contexto previo, reintentando post-commit...`);
+            ctx = await getContextoEmailsSlitter(operacionId, loteIds);
+        }
+
+        if (!ctx) {
+            console.log(`⚠️ [Email Slitter] Sin contexto disponible, no se envían mails`);
+            return;
+        }
+
+        await enviarMailsCalidad({ ...ctx, defectos });
+        console.log(`✅ [Email Slitter] enviarMailsCalidad completado`);
+    } catch (mailErr) {
+        console.error('❌ [Email Slitter] Error en enviarMailsSlitterPostGuardado:', mailErr.message);
+    }
+    console.log(`🔍 [Email Slitter] === FIN enviarMailsSlitterPostGuardado ===`);
+};
+
+
+
+
+
+
+
+
+
 const guardarCalidadSlitter = async (req, res) => {
     const {
         operacionId,
@@ -6664,6 +6860,26 @@ const guardarCalidadSlitter = async (req, res) => {
     if (!usuario) {
         return res.status(400).json({ error: 'Usuario no autenticado.' });
     }
+
+
+
+
+
+
+
+
+
+
+    // ✅✅ PARIDAD VB: capturar el contexto ANTES de cualquier SP de borrado/insert.
+    // Después del commit los atados quedan "en calidad" y SP_TraerOperacionesCalidad
+    // ya no devuelve la operación, así que consultamos OperacionesCalipso+Registracion
+    // directamente (igual que el VB tenía cargado en Inicial.* al abrir el modal).
+    const ctxEmails = await getContextoEmailsSlitterSafe(operacionId, loteIds);
+
+
+
+
+
 
     const transaction = await dbRegistracionNET.transaction();
     try {
@@ -6733,6 +6949,21 @@ const guardarCalidadSlitter = async (req, res) => {
         }
 
         await transaction.commit();
+
+
+
+        console.log(`✅ [Calidad Slitter] op=${operacionId} | defectos=${defectos.length} guardados`);
+
+        // ✅ EMAILS post-commit (réplica btnConfirma_Click) con contexto capturado al inicio
+        await enviarMailsSlitterPostGuardado(operacionId, loteIds, defectos, ctxEmails);
+
+
+
+
+
+
+
+
         res.status(200).json({ success: true, message: 'Defectos guardados correctamente' });
     } catch (error) {
         await transaction.rollback();
