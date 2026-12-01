@@ -50,8 +50,8 @@ exports.login = async (req, res) => {
       cambioPassword: cambioPassword
     };
 
-    // const token = jwt.sign(payload, secretKey, { expiresIn: '8.5h' });
-    const token = jwt.sign(payload, secretKey, { expiresIn: '1m' });
+    const token = jwt.sign(payload, secretKey, { expiresIn: '8.5h' });
+    // const token = jwt.sign(payload, secretKey, { expiresIn: '1m' });
 
     // Depuración: Ver el payload completo
     console.log("Payload enviado:", payload);
