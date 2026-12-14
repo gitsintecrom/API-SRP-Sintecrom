@@ -1288,14 +1288,490 @@ const buscarClienteCalipsoPorItem = async (itemPedidoId) => {
     return parcial && (parcial.cod || parcial.nom) ? parcial : null;
 };
 
+// // ============================================================================
+// // getDetalleOperacionEmbalaje - FINAL v4 (paridad VB frmDetalleEmbalaje)
+// //   ✅ Header Cant.Atados/Cant.Rollos = TEÓRICOS de Stock del lote entrante
+// //   ✅ Header Stock = Stock.KgsCalipso del lote entrante (VB lblStock)
+// //   ✅ Tot.Atados/Tot.Rollos por línea = SP_TotalizarAtadosRegistradosPlancha
+// //   ✅ Tarjeta de línea = teóricos CRUDOS (sin || 1), como el VB
+// //   ✅✅ NUEVO: Clientes / CodCliente / NumeroExterno / NotaVenta por línea
+// //      (con fallback a Calipso vía ItemPedido_ID, igual que Slitter)
+// // ============================================================================
+// const getDetalleOperacionEmbalaje = async (req, res) => {
+//     const { operacionId } = req.params;
+//     try {
+//         console.log('🔍 getDetalleOperacionEmbalaje - operacionId:', operacionId);
+
+//         // ---------- PASO 1: multi-operación ----------
+//         const multiOpResult = await dbRegistracionNET.raw(
+//             "EXEC SP_TraerOperacionesMultiOperacion @Operacion_ID=?", [operacionId]);
+//         let operacionesAProcesar = [];
+//         if (multiOpResult?.length && getCol(multiOpResult[0], 'NumeroMultiOperacion')) {
+//             const multiOpLines = await dbRegistracionNET.raw(
+//                 "EXEC SP_TraerOperacionesMultiOperacionporNumero @NumeroMultiOperacion=?",
+//                 [getCol(multiOpResult[0], 'NumeroMultiOperacion')]);
+//             operacionesAProcesar = multiOpLines.map(op => getCol(op, 'Operacion_ID'));
+//         }
+//         if (!operacionesAProcesar.includes(operacionId)) operacionesAProcesar.push(operacionId);
+
+//         let lineasFinales = [];
+//         let totalProgramado = 0;
+//         let serieLoteVB = "";
+//         let batchVB = "";
+//         let dPesadaTot = 0;
+//         const lotesVistos = new Set();
+//         let primerCorte = null;
+//         let corteMain = null;
+
+//         // ---------- PASO 2: loop de operaciones y líneas ----------
+//         for (const opId of operacionesAProcesar) {
+//             const cortes = await dbRegistracionNET.raw(
+//                 "EXEC SP_TraerOperacionesARegistrarEmbalaje @Operacion_ID=?", [opId]);
+//             if (!cortes?.length) continue;
+
+//             // ✅✅ Diagnóstico: log de columnas del SP (para ver si ya trae CodCliente/Clientes/NumeroDocumento)
+//             if (opId === operacionId) {
+//                 console.log('🧾 [EMB] columnas del corte:', Object.keys(cortes[0]).join(', '));
+//             }
+
+//             if (!primerCorte) primerCorte = cortes[0];
+//             if (opId === operacionId) corteMain = cortes[0];
+
+//             for (const corte of cortes) {
+//                 const origenLote = String(getCol(corte, 'Origen_lote', '') || '');
+//                 serieLoteVB += (origenLote.length > 10 ? origenLote.substring(0, 11) : origenLote) + " / ";
+//                 const nroBatch = getCol(corte, 'NroBatch');
+//                 batchVB += (nroBatch == null ? "0" : String(nroBatch).trim()) + " / ";
+//                 if (!lotesVistos.has(origenLote)) {
+//                     lotesVistos.add(origenLote);
+//                     dPesadaTot += toFloat(getCol(corte, 'Kilos_Balanza', 0));
+//                 }
+//                 totalProgramado += toFloat(getCol(corte, 'KilosEmbalaje', 0));
+
+//                 const numeroItem = getCol(corte, 'NumeroItem');
+//                 const itemPedidoLinea = String(getCol(corte, 'ItemPedido_ID', '') || '');
+//                 const regNormalArray = await dbRegistracionNET.raw(
+//                     `SELECT * FROM RegistracionUltimaOperacion
+//                      WHERE Operacion_ID = ? AND Sobrante = 0 AND NumeroItem = ? ORDER BY ID DESC`,
+//                     [opId, numeroItem]);
+
+//                 let sumSO = 0, sumCalidad = 0, sumBruto = 0;
+//                 for (const reg of regNormalArray || []) {
+//                     sumSO      += toFloat(getCol(reg, 'Kilos_Sobreorden'));
+//                     sumCalidad += toFloat(getCol(reg, 'Kilos_Calidad'));
+//                     sumBruto   += toFloat(getCol(reg, 'Kilos_Bruto'));
+//                 }
+
+//                 // ✅✅ VB Genero_Linea: Tot.Atados/Tot.Rollos = SP_TotalizarAtadosRegistradosPlancha
+//                 let totalAtados = 0, totalRollos = 0;
+//                 try {
+//                     const tot = asArray(await dbRegistracionNET.raw(
+//                         "EXEC SP_TotalizarAtadosRegistradosPlancha @Operacion_ID=?, @ItemPedido_ID=?, @Sobrante=?",
+//                         [opId, itemPedidoLinea, 0]));
+//                     if (tot?.length) {
+//                         totalAtados = toInt(getCol(tot[0], 'TotalAtados'));
+//                         totalRollos = toInt(getCol(tot[0], 'TotalRollos'));
+//                     }
+//                 } catch (e) { /* SP inexistente → fallback abajo */ }
+//                 if (totalAtados === 0 && totalRollos === 0) {
+//                     const atadosResult = await dbRegistracionNET.raw(
+//                         `SELECT * FROM AtadosPlancha
+//                          WHERE Operacion_ID = ? AND Sobrante = 0 AND NumeroItem = ? ORDER BY Atado`,
+//                         [opId, numeroItem]);
+//                     if (atadosResult?.length) {
+//                         totalAtados = atadosResult.length;
+//                         totalRollos = atadosResult.reduce((s, a) => s + toInt(getCol(a, 'Rollos')), 0);
+//                     } else if (regNormalArray?.length) {
+//                         totalAtados = toInt(getCol(regNormalArray[0], 'Atados'));
+//                         totalRollos = toInt(getCol(regNormalArray[0], 'Rollos'));
+//                     }
+//                 }
+
+//                 lineasFinales.push({
+//                     NumeroPedido: getCol(corte, 'NumeroPedido'),
+//                     NumeroItem: numeroItem,
+//                     NoDoc: getCol(corte, 'NumeroDocumento'),                    // ✅ Numero Externo para la etiqueta
+//                     NumeroDocumento: getCol(corte, 'NumeroDocumento'),          // ✅ alias
+//                     AtadosTeoricos: toInt(getCol(corte, 'CantidadPaquetes')),
+//                     RollosTeoricos: toInt(getCol(corte, 'CantidadRollos')),
+//                     Programados: toFloat(getCol(corte, 'KilosEmbalaje')),
+//                     SobreOrden: sumSO, Calidad: sumCalidad, Bruto: sumBruto,
+//                     TotAtados: totalAtados, TotRollos: totalRollos,
+//                     ScrapKgs: 0, ScrapAtados: 0, ScrapRollos: 0, ScrapBruto: 0,
+//                     Operacion_ID: opId,
+//                     SerieLote: origenLote,
+//                     Origen_Lote_ID: getCol(corte, 'Origen_Lote_ID', ''),
+//                     ItemPedido_ID: itemPedidoLinea,
+//                     // ✅✅ cliente y código de cliente por línea (fallbacks del SP)
+//                     Clientes: getCol(corte, 'ClientePedido', '') || getCol(corte, 'Clientes', '') || getCol(corte, 'Cliente', '') || getCol(corte, 'NombreCliente', '') || '',
+//                     CodCliente: getCol(corte, 'CodCliente', '') || getCol(corte, 'CodigoCliente', '') || getCol(corte, 'ClienteCodigo', '') || getCol(corte, 'CodCli', '') || ''
+//                 });
+//             }
+//         }
+
+//         // ✅✅ Completar Cliente/CodCliente desde Calipso si el SP no los trajo
+//         const clientesCacheEMB = new Map();
+//         for (const linea of lineasFinales) {
+//             if (linea.Clientes && linea.CodCliente) continue;
+//             const itemId = linea.ItemPedido_ID;
+//             if (!itemId) continue;
+//             let c = clientesCacheEMB.has(itemId) ? clientesCacheEMB.get(itemId) : undefined;
+//             if (c === undefined) {
+//                 c = await buscarClienteCalipsoPorItem(itemId);
+//                 clientesCacheEMB.set(itemId, c);
+//             }
+//             if (c) {
+//                 if (!linea.CodCliente) linea.CodCliente = c.cod || '';
+//                 if (!linea.Clientes)   linea.Clientes   = c.nom || '';
+//             }
+//         }
+//         // Fallback final: si alguna línea sigue vacía, hereda del corte principal
+//         for (const linea of lineasFinales) {
+//             if (!linea.Clientes) linea.Clientes = getCol(corteMain, 'ClientePedido', '') || '';
+//         }
+//         console.log('👤 [EMB] líneas con cliente:', lineasFinales.map(l =>
+//             `Item${l.NumeroItem}: ${l.CodCliente || 'SIN_COD'} / ${l.Clientes || 'SIN_NOM'} / Doc:${l.NoDoc || '-'} / Ped:${l.NumeroPedido || '-'}`
+//         ).join(' | '));
+
+//         if (!corteMain) corteMain = primerCorte;
+//         const loteMain  = String(getCol(corteMain, 'Origen_Lote_ID', '') || '');
+//         const finalCode = String(getCol(primerCorte, 'CodProdPedido', '') || '').trim();
+
+//         // ---------- PASO 2b: HEADER Cant.Atados / Cant.Rollos / STOCK ----------
+//         let cantAtadosHeader = 0, cantRollosHeader = 0, stockHeader = 0;
+//         if (loteMain) {
+//             try {
+//                 const st = asArray(await dbRegistracionNET.raw(
+//                     `SELECT TOP 1 * FROM Stock WHERE Lote_ID = ?`, [loteMain]));
+//                 if (st?.length) {
+//                     cantAtadosHeader = toInt(getCol(st[0], 'CantidadPaquetes'));
+//                     cantRollosHeader = toInt(getCol(st[0], 'CantidadRollos'));
+//                     const kgs = getCol(st[0], 'KgsCalipso');
+//                     stockHeader = (kgs !== undefined && kgs !== null)
+//                         ? toFloat(kgs)
+//                         : toFloat(getCol(st[0], 'Stock', 0));
+//                 }
+//             } catch (e) { console.warn('⚠️ Stock teóricos header:', e.message); }
+//         }
+//         if (stockHeader === 0) {
+//             stockHeader = toFloat(getCol(corteMain, 'KgsCalipso', getCol(corteMain, 'Stock', 0)));
+//         }
+//         if (cantAtadosHeader === 0) cantAtadosHeader = 1;
+//         if (cantRollosHeader === 0) cantRollosHeader = 1;
+//         console.log(`📦 Header teóricos VB: Cant.Atados=${cantAtadosHeader} Cant.Rollos=${cantRollosHeader} Stock=${stockHeader} (lote ${loteMain})`);
+
+//         // ---------- PASO 3: CodProdIntermedio (cartel azul del ENTRANTE) ----------
+//         const esCodProd = (v) => typeof v === 'string' && /^\w{4}-\w{2}-\w{2}-\w{2}-\d{4}-/.test(v.trim());
+//         const buscarCod = (row) => {
+//             if (!row) return '';
+//             const expl = String(getCol(row, 'CodProdIntermedio', '') || '').trim();
+//             if (expl) return expl;
+//             const heur = Object.values(row).find(v => esCodProd(v) && String(v).trim() !== finalCode);
+//             return heur ? String(heur).trim() : '';
+//         };
+
+//         let codProdIntermedio = String(getCol(corteMain, 'CodProdIntermedio', '') || '').trim();
+
+//         if (!codProdIntermedio && loteMain) {
+//             for (const q of [
+//                 `SELECT TOP 1 * FROM RegistracionUltimaOperacion WHERE ID_LotePlancha = ? ORDER BY ID DESC`,
+//                 `SELECT TOP 1 * FROM RegistracionUltimaOperacion WHERE LotePlancha_ID = ? ORDER BY ID DESC`
+//             ]) {
+//                 try {
+//                     const r = await dbRegistracionNET.raw(q, [loteMain]);
+//                     if (r?.length) { codProdIntermedio = buscarCod(r[0]); if (codProdIntermedio) break; }
+//                 } catch (e) { /* variante inexistente */ }
+//             }
+//         }
+
+//         let pppRow = null;
+//         if (loteMain) {
+//             try {
+//                 const p = await dbSintecromDesa.raw("EXEC SP_REG_TraerFichaTecnicaPPP @LoteID=?", [loteMain]);
+//                 if (p?.length) pppRow = p[0];
+//             } catch (e) { console.warn('⚠️ SP_REG_TraerFichaTecnicaPPP:', e.message); }
+//         }
+
+//         if (!codProdIntermedio && pppRow) codProdIntermedio = buscarCod(pppRow);
+
+//         if (!codProdIntermedio && loteMain) {
+//             try {
+//                 const ant = await dbRegistracionNET.raw(
+//                     "EXEC SP_TraerOperacionesAnteriores @Origen_Lote_ID=?", [loteMain]);
+//                 for (const a of ant || []) {
+//                     const directo = buscarCod(a);
+//                     if (directo) { codProdIntermedio = directo; break; }
+//                     const prevOp = getCol(a, 'Operacion_ID');
+//                     if (!prevOp) continue;
+//                     try {
+//                         const r = await dbRegistracionNET.raw(
+//                             "SELECT TOP 1 * FROM RegistracionUltimaOperacion WHERE Operacion_ID = ? ORDER BY ID DESC",
+//                             [prevOp]);
+//                         if (r?.length) { codProdIntermedio = buscarCod(r[0]); if (codProdIntermedio) break; }
+//                     } catch (e) { /* sin regs */ }
+//                 }
+//             } catch (e) { console.warn('⚠️ SP_TraerOperacionesAnteriores:', e.message); }
+//         }
+
+//         if (!codProdIntermedio && loteMain) {
+//             const schema = await descubrirEsquema();
+//             console.log('🧭 tablas lote (' + schema.lotTables.length + '):', schema.lotTables.join(', '));
+//             const pks = ['Lote_ID', 'LoteID', 'Id_Lote', 'ID_Lote', 'LoteId'];
+//             let intentos = 0;
+//             outerLot:
+//             for (const tabla of schema.lotTables) {
+//                 for (const pk of pks) {
+//                     if (++intentos > 60) break outerLot;
+//                     try {
+//                         const r = await dbSintecromDesa.raw(`SELECT TOP 1 * FROM [${tabla}] WHERE [${pk}] = ?`, [loteMain]);
+//                         if (r?.length) {
+//                             console.log(`   📋 fila del lote en ${tabla}:`, JSON.stringify(r[0]));
+//                             codProdIntermedio = buscarCod(r[0]);
+//                             if (codProdIntermedio) { console.log(`✅ desde ${tabla}.${pk}`); break outerLot; }
+//                         }
+//                     } catch (e) { /* esa PK no existe acá */ }
+//                 }
+//             }
+//         }
+
+//         if (!codProdIntermedio && pppRow && getCol(pppRow, 'Id')) {
+//             const schema = await descubrirEsquema();
+//             console.log('🧭 tablas producto (' + schema.prodTablesCalipso.length + '):', schema.prodTablesCalipso.join(', '));
+//             const pks = ['Id', 'ID', 'Producto_ID', 'Prod_ID', 'ID_Producto'];
+//             let intentos = 0;
+//             outerProd:
+//             for (const tabla of schema.prodTablesCalipso) {
+//                 for (const pk of pks) {
+//                     if (++intentos > 60) break outerProd;
+//                     try {
+//                         const r = await dbSintecromDesa.raw(`SELECT TOP 1 * FROM [${tabla}] WHERE [${pk}] = ?`, [getCol(pppRow, 'Id')]);
+//                         if (r?.length) {
+//                             console.log(`   📋 fila por Id en ${tabla}:`, JSON.stringify(r[0]));
+//                             codProdIntermedio = buscarCod(r[0]);
+//                             if (codProdIntermedio) { console.log(`✅ desde ${tabla}.${pk} (Id PPP)`); break outerProd; }
+//                         }
+//                     } catch (e) { /* sigue */ }
+//                 }
+//             }
+//         }
+
+//         if (!codProdIntermedio) {
+//             const schema = await descubrirEsquema();
+//             console.log('🧭 RegistracionNET intermedio/entrante:', schema.intermedioTablesReg.join(', ') || '(ninguna)');
+//             for (const tabla of schema.intermedioTablesReg) {
+//                 try {
+//                     const r = await dbRegistracionNET.raw(`SELECT TOP 1 * FROM [${tabla}] WHERE Operacion_ID = ?`, [operacionId]);
+//                     if (r?.length) {
+//                         console.log(`   📋 fila en ${tabla}:`, JSON.stringify(r[0]));
+//                         codProdIntermedio = buscarCod(r[0]);
+//                         if (codProdIntermedio) { console.log(`✅ desde ${tabla} (RegistracionNET)`); break; }
+//                     }
+//                 } catch (e) { /* sin Operacion_ID */ }
+//             }
+//         }
+
+//         if (!codProdIntermedio) {
+//             try {
+//                 const trx = await dbRegistracionNET.raw(
+//                     "SELECT TOP 1 * FROM Transacciones WHERE Operacion_ID = ?", [operacionId]);
+//                 if (trx?.length) codProdIntermedio = buscarCod(trx[0]);
+//             } catch (e) { console.warn('⚠️ Transacciones:', e.message); }
+//         }
+
+//         if (!codProdIntermedio) {
+//             console.log('️️ CodProdIntermedio NO resuelto todavía.');
+//         } else {
+//             console.log('🔎 CodProdIntermedio resuelto:', codProdIntermedio);
+//         }
+
+//         // ---------- PASO 4: FICHA DEL ENTRANTE (VB: Cargar_Datos_Cabecera) ----------
+//         let entrante = { Familia: '', Aleacion: '', Temple: '', Espesor: '', PaisOrigen: '', Recubrimiento: '', Calidad: '' };
+//         const mapaFichaLocal = (f) => ({
+//             Familia: getCol(f, 'Familia', ''), Aleacion: getCol(f, 'Aleacion', ''),
+//             Temple: getCol(f, 'Temple', ''),
+//             Espesor: `Max:${getCol(f, 'EspesorMax', '')}/Min:${getCol(f, 'EspesorMin', '')}`,
+//             Calidad: getCol(f, 'CalidadOri', ''), PaisOrigen: getCol(f, 'Origen', ''),
+//             Recubrimiento: getCol(f, 'Recubrimiento', '')
+//         });
+//         const mapaPPP = (p, familiaCompleta) => ({
+//             Familia: familiaCompleta ? getCol(p, 'Material', '') : String(getCol(p, 'Material', '')).substring(8, 2),
+//             Aleacion: getCol(p, 'Aleacion', ''), Temple: getCol(p, 'Temple', ''),
+//             Espesor: String(getCol(p, 'Espesor', '')), Calidad: getCol(p, 'Calidad', ''),
+//             PaisOrigen: getCol(p, 'PropioTercero', ''), Recubrimiento: getCol(p, 'Cobertura', '')
+//         });
+
+//         const tipoIntermedio = codProdIntermedio.length >= 7 ? codProdIntermedio.substring(5, 2) : '';
+//         if (tipoIntermedio === 'MP' || tipoIntermedio === 'PT') {
+//             let f = null;
+//             try {
+//                 f = await dbRegistracionNET.raw("EXEC SP_TraerFichaTecnica @CodProd=?", [codProdIntermedio]);
+//             } catch (e) { console.warn('⚠️ SP_TraerFichaTecnica:', e.message); }
+//             if (f?.length) entrante = mapaFichaLocal(f[0]);
+//             else if (pppRow) entrante = mapaPPP(pppRow, false);
+//         } else {
+//             if (pppRow) entrante = mapaPPP(pppRow, true);
+//             else if (codProdIntermedio) {
+//                 try {
+//                     const f = await dbRegistracionNET.raw("EXEC SP_TraerFichaTecnica @CodProd=?", [codProdIntermedio]);
+//                     if (f?.length) entrante = mapaFichaLocal(f[0]);
+//                 } catch (e) { console.warn('⚠️ SP_TraerFichaTecnica fallback:', e.message); }
+//             }
+//         }
+
+
+
+
+
+
+
+
+
+
+//         // ---------- PASO 4b: FICHA DEL PRODUCTO SALIENTE (✅ VB: BuscoFichaTecnica con CodigoProductoS) ----------
+//         //    La etiqueta de Embalaje imprime Material/Aleación/Temple/Terminación/Espesor/Ancho
+//         //    del código FINAL (CodProdPedido), NO del entrante.
+//         let fichaSaliente = { Material: '', Aleacion: '', Temple: '', Terminacion: '', Espesor: '', Ancho: '', Largo: '', Calidad: '', Recubrimiento: '' };
+//         const codSaliente = String(getCol(primerCorte, 'CodProdPedido', '') || '').trim();
+//         if (codSaliente) {
+//             try {
+//                 const fs = asArray(await dbRegistracionNET.raw("EXEC SP_TraerFichaTecnica @CodProd=?", [codSaliente]));
+//                 if (fs?.length) {
+//                     const f = fs[0];
+//                     const fmt1 = (v) => { const n = parseFloat(v); return isNaN(n) ? String(v || '') : n.toFixed(1); }; // VB: Dr.GetDecimal → "30.0"
+//                     const fam = String(getCol(f, 'Familia', '') || '');
+//                     const partesFam = fam.split(' - ');
+//                     fichaSaliente = {
+//                         Material: (partesFam[1] || partesFam[0] || '').trim(),   // "AL - Aluminio" → "Aluminio"
+//                         Aleacion: String(getCol(f, 'Aleacion', '') || ''),       // "1100 -"
+//                         Temple: String(getCol(f, 'Temple', '') || ''),           // "O - O"
+//                         Terminacion: String(getCol(f, 'Terminacion', '') || ''), // "NA - No apli"
+//                         Espesor: String(getCol(f, 'Espesor', '') || ''),         // 0.5 → modal hace toFixed(3)
+//                         Ancho: fmt1(getCol(f, 'Ancho', '')),                     // "30.0"
+//                         Largo: fmt1(getCol(f, 'Largo', '')),                     // "0.0"
+//                         Calidad: String(getCol(f, 'CalidadOri', '') || ''),      // "01 -"
+//                         Recubrimiento: String(getCol(f, 'Recubrimiento', '') || '')
+//                     };
+//                 }
+//             } catch (e) { console.warn('⚠️ ficha saliente:', e.message); }
+//         }
+//         console.log('🏷️ [EMB] fichaSaliente (' + codSaliente + '):', JSON.stringify(fichaSaliente));
+
+
+
+
+
+
+
+
+
+
+
+//         // ---------- PASO 5: Notas Calipso ----------
+//         let tieneNotasCalipso = false;
+//         try {
+//             const [nmR, nvR, mbR] = await Promise.all([
+//                 dbSintecromDesa.raw("EXEC SP_REG_TraerNotasMatchingCalipso @OperacionID=?", [operacionId]),
+//                 dbSintecromDesa.raw("EXEC SP_REG_TraerNotasCalipso @LoteID=?", [loteMain]),
+//                 dbSintecromDesa.raw("EXEC SP_REG_TraerMotivoBloqueo @Operacion_id=?", [operacionId])
+//             ]);
+//             const nm = nmR?.[0] || {}, nv = nvR?.[0] || {}, mb = mbR?.[0] || {};
+//             if (getCol(nm, 'NotasOperacion', '')?.trim?.() || getCol(nv, 'NotasCalidad', '')?.trim?.() ||
+//                 getCol(nv, 'NotasVarias', '')?.trim?.() || getCol(mb, 'MotivoBloqueo', '')?.trim?.()) tieneNotasCalipso = true;
+//         } catch (e) { console.warn('⚠️ Notas Calipso:', e.message); }
+
+//         // ---------- PASO 5b: SCRAP (VB Genero_Linea con EsScrap=true) ----------
+//         const SCRAP_KEY = 'EBCEC003-0D54-49C7-9423-7E41B3D11AE7';
+//         let scrapSeriado = 0, scrapNoSeriado = 0, scrapBruto = 0, scrapAtados = 0, scrapRollos = 0;
+//         try {
+//             let rawScr = asArray(await dbRegistracionNET.raw(
+//                 "EXEC SP_TraerOperacionesRegistradasPlancha @Operacion_ID=?, @ItemPedido_ID=?, @Sobrante=?",
+//                 [operacionesAProcesar[0], SCRAP_KEY, 2]));
+//             if (!rawScr.length) {
+//                 rawScr = asArray(await dbRegistracionNET.raw(
+//                     `SELECT * FROM RegistracionUltimaOperacion WHERE Operacion_ID = ? AND Sobrante = 2`,
+//                     [operacionesAProcesar[0]]));
+//             }
+//             rawScr.forEach(s => {
+//                 const kilos = toFloat(getCol(s, 'Kilos_Sobreorden')) + toFloat(getCol(s, 'Kilos_Calidad'));
+//                 const rs = String(getCol(s, 'RetornaStock', '') || '').toUpperCase();
+//                 if (rs === 'Z') scrapNoSeriado += kilos; else scrapSeriado += kilos;
+//                 scrapBruto += toFloat(getCol(s, 'Kilos_Bruto'));
+//             });
+//             const totScr = asArray(await dbRegistracionNET.raw(
+//                 "EXEC SP_TotalizarAtadosRegistradosPlancha @Operacion_ID=?, @ItemPedido_ID=?, @Sobrante=?",
+//                 [operacionesAProcesar[0], SCRAP_KEY, 2]));
+//             if (totScr?.length) {
+//                 scrapAtados = toInt(getCol(totScr[0], 'TotalAtados'));
+//                 scrapRollos = toInt(getCol(totScr[0], 'TotalRollos'));
+//             }
+//         } catch (e) { console.warn('⚠️ Lectura scrap EMB:', e.message); }
+//         console.log(`🗑️ SCRAP EMB: seriado=${scrapSeriado} noSeriado=${scrapNoSeriado} atados=${scrapAtados} rollos=${scrapRollos} bruto=${scrapBruto}`);
+
+//         // ---------- PASO 6: Response ----------
+//         const totalSO    = lineasFinales.reduce((s, l) => s + l.SobreOrden, 0);
+//         const totalCal   = lineasFinales.reduce((s, l) => s + l.Calidad, 0);
+//         const totalBruto = lineasFinales.reduce((s, l) => s + l.Bruto, 0);
+
+//         res.json({
+//             header: {
+//                 // ✅✅ Clientes y CodCliente desde la primera línea (ya completado por Calipso)
+//                 Clientes: lineasFinales[0]?.Clientes || getCol(corteMain, 'ClientePedido', 'N/A'),
+//                 CodCliente: lineasFinales[0]?.CodCliente || '',
+//                 SerieLote: serieLoteVB || getCol(corteMain, 'Origen_lote', 'N/A'),
+//                 Matching: String(getCol(corteMain, 'Nro_Matching', '') || '').trim(),
+//                 Batch: batchVB,
+//                 Stock: stockHeader,
+//                 KgsProgramados: totalProgramado,
+//                 CodProdPedido: getCol(primerCorte, 'CodProdPedido', ''),
+//                 CodProdFinal: getCol(primerCorte, 'CodProdPedido', ''),
+//                 CodProdIntermedio: codProdIntermedio,
+//                 CantAtados: cantAtadosHeader,
+//                 CantRollos: cantRollosHeader,
+//                 ...entrante,
+//                 Ancho: toFloat(getCol(corteMain, 'Operacion_TotalAncho')),
+//                 tieneNotasCalipso,
+//                 fichaSaliente          // ✅✅ NUEVO: ficha del producto final para la etiqueta
+//             },
+//             lineas: lineasFinales,
+//             balance: {
+//                 kgsEntrantes: dPesadaTot,
+//                 programados: totalProgramado,
+//                 sobreOrden: totalSO,
+//                 calidad: totalCal,
+//                 sobrante: 0,
+//                 scrap: scrapSeriado + scrapNoSeriado,
+//                 scrapSeriado,
+//                 scrapNoSeriado,
+//                 scrapAtados,
+//                 scrapRollos,
+//                 scrapBruto,
+//                 saldo: dPesadaTot - totalSO - totalCal - (scrapSeriado + scrapNoSeriado),
+//                 bruto: totalBruto
+//             }
+//         });
+//     } catch (error) {
+//         console.error('❌ Error en getDetalleOperacionEmbalaje:', error);
+//         res.status(500).json({ error: error.message });
+//     }
+// };
+
+
+
+
+
+
+
+
+
 // ============================================================================
-// getDetalleOperacionEmbalaje - FINAL v4 (paridad VB frmDetalleEmbalaje)
+// getDetalleOperacionEmbalaje - FINAL v5 (paridad VB frmDetalleEmbalaje)
 //   ✅ Header Cant.Atados/Cant.Rollos = TEÓRICOS de Stock del lote entrante
 //   ✅ Header Stock = Stock.KgsCalipso del lote entrante (VB lblStock)
 //   ✅ Tot.Atados/Tot.Rollos por línea = SP_TotalizarAtadosRegistradosPlancha
 //   ✅ Tarjeta de línea = teóricos CRUDOS (sin || 1), como el VB
-//   ✅✅ NUEVO: Clientes / CodCliente / NumeroExterno / NotaVenta por línea
-//      (con fallback a Calipso vía ItemPedido_ID, igual que Slitter)
+//   ✅ Clientes / CodCliente / NumeroExterno / NotaVenta por línea
+//   ✅✅ v5: HEADER Clientes = cliente de LA OPERACIÓN ABIERTA (VB Inicial.sClientes),
+//      con formato VB "NP{Pedido}-{Cliente}". Antes tomaba la 1ª línea de la multi-op.
 // ============================================================================
 const getDetalleOperacionEmbalaje = async (req, res) => {
     const { operacionId } = req.params;
@@ -1618,15 +2094,6 @@ const getDetalleOperacionEmbalaje = async (req, res) => {
             }
         }
 
-
-
-
-
-
-
-
-
-
         // ---------- PASO 4b: FICHA DEL PRODUCTO SALIENTE (✅ VB: BuscoFichaTecnica con CodigoProductoS) ----------
         //    La etiqueta de Embalaje imprime Material/Aleación/Temple/Terminación/Espesor/Ancho
         //    del código FINAL (CodProdPedido), NO del entrante.
@@ -1655,16 +2122,6 @@ const getDetalleOperacionEmbalaje = async (req, res) => {
             } catch (e) { console.warn('⚠️ ficha saliente:', e.message); }
         }
         console.log('🏷️ [EMB] fichaSaliente (' + codSaliente + '):', JSON.stringify(fichaSaliente));
-
-
-
-
-
-
-
-
-
-
 
         // ---------- PASO 5: Notas Calipso ----------
         let tieneNotasCalipso = false;
@@ -1707,6 +2164,19 @@ const getDetalleOperacionEmbalaje = async (req, res) => {
         } catch (e) { console.warn('⚠️ Lectura scrap EMB:', e.message); }
         console.log(`🗑️ SCRAP EMB: seriado=${scrapSeriado} noSeriado=${scrapNoSeriado} atados=${scrapAtados} rollos=${scrapRollos} bruto=${scrapBruto}`);
 
+        // ---------- PASO 5c: ✅✅ CLIENTE DEL HEADER (paridad VB Inicial.sClientes) ----------
+        //    VB muestra el cliente de LA FILA CLICKEADA en la grilla (la operación abierta),
+        //    NO el de la primera línea de la multi-operación. Formato VB: "NP{Pedido}-{Cliente}".
+        const lineaMainEMB = lineasFinales.find(l => String(l.Operacion_ID) === String(operacionId)) || lineasFinales[0] || null;
+        const pedidoMainEMB = String(lineaMainEMB?.NumeroPedido ?? getCol(corteMain, 'NumeroPedido', '') ?? '').trim();
+        let clientesHeader = String(lineaMainEMB?.Clientes || getCol(corteMain, 'ClientePedido', '') || '').trim();
+        if (clientesHeader && pedidoMainEMB && !/^NP\s*\d/i.test(clientesHeader)) {
+            clientesHeader = `NP${pedidoMainEMB}-${clientesHeader}`;
+        }
+        if (!clientesHeader) clientesHeader = 'N/A';
+        const codClienteHeader = lineaMainEMB?.CodCliente || '';
+        console.log('👤 [EMB] header cliente (op abierta ' + operacionId + '):', clientesHeader, '| cod:', codClienteHeader);
+
         // ---------- PASO 6: Response ----------
         const totalSO    = lineasFinales.reduce((s, l) => s + l.SobreOrden, 0);
         const totalCal   = lineasFinales.reduce((s, l) => s + l.Calidad, 0);
@@ -1714,9 +2184,9 @@ const getDetalleOperacionEmbalaje = async (req, res) => {
 
         res.json({
             header: {
-                // ✅✅ Clientes y CodCliente desde la primera línea (ya completado por Calipso)
-                Clientes: lineasFinales[0]?.Clientes || getCol(corteMain, 'ClientePedido', 'N/A'),
-                CodCliente: lineasFinales[0]?.CodCliente || '',
+                // ✅✅ v5: cliente de la operación ABIERTA (como VB), no de la 1ª línea de la multi-op
+                Clientes: clientesHeader,
+                CodCliente: codClienteHeader,
                 SerieLote: serieLoteVB || getCol(corteMain, 'Origen_lote', 'N/A'),
                 Matching: String(getCol(corteMain, 'Nro_Matching', '') || '').trim(),
                 Batch: batchVB,
@@ -1730,7 +2200,7 @@ const getDetalleOperacionEmbalaje = async (req, res) => {
                 ...entrante,
                 Ancho: toFloat(getCol(corteMain, 'Operacion_TotalAncho')),
                 tieneNotasCalipso,
-                fichaSaliente          // ✅✅ NUEVO: ficha del producto final para la etiqueta
+                fichaSaliente          // ✅ ficha del producto final para la etiqueta
             },
             lineas: lineasFinales,
             balance: {
@@ -1754,8 +2224,6 @@ const getDetalleOperacionEmbalaje = async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 };
-
-
 
 
 
