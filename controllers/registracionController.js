@@ -194,45 +194,110 @@ const getMaquinas = (req, res) => {
     }
 };
 
+// const procesarOperaciones = async (req, res) => {
+//     const { operacionesData } = req.body;
+//     console.log("operacionesData", operacionesData);
+    
+//     if (!operacionesData || !Array.isArray(operacionesData) || operacionesData.length === 0) {
+//         return res.status(400).json({ error: "Se requiere un arreglo de datos de operaciones." });
+//     }
+
+//     const transaction = await dbRegistracionNET.transaction();
+//     try {
+//         // 1. Obtener el último número de multi-operación
+//         const result = await transaction.raw("EXEC SP_TraerUltimaMultiOperacion");
+//         const lastMultiOp = result[0]?.MaxNumeroMultiOperacion || 0;
+//         const nuevaMultiOp = lastMultiOp + 1;
+
+//         // 2. Recorrer cada operación seleccionada
+//         for (const opData of operacionesData) {
+//             // 3. Insertar en la tabla MultiOperacion
+//             await transaction.raw("EXEC SP_InsertarMultiOperacion @Operacion_ID=?, @NumeroMultiOperacion=?", [opData.id, nuevaMultiOp]);
+            
+//             // 4. Abrir la operación (cambiar su estado y asignar batch)
+//             // Asumo que el SP_AbrirOperacion ya cambia el Estado a '1'
+//             // AÑADIR EL PARÁMETRO @ErrorOperacion
+//             await transaction.raw("EXEC SP_AbrirOperacion @Operacion_ID=?, @Nro_Batch=?, @ErrorOperacion=?", [opData.id, opData.nroBatch, '']); // Puedes pasar un string vacío o un valor por defecto.
+//         }
+
+//         await transaction.commit();
+//         res.status(200).json({ 
+//             success: true, 
+//             message: "Operaciones procesadas con éxito.", 
+//             multiOperacionId: nuevaMultiOp 
+//         });
+
+//     } catch (error) {
+//         await transaction.rollback();
+//         console.error("Error al procesar operaciones:", error);
+//         res.status(500).json({ error: "Fallo al procesar las operaciones.", details: error.message });
+//     }
+// };
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// ============================================================================
+// ✅✅ CORREGIDO (Slitter): mismo bug latente de normalización del máximo
+// ============================================================================
 const procesarOperaciones = async (req, res) => {
     const { operacionesData } = req.body;
     console.log("operacionesData", operacionesData);
-    
     if (!operacionesData || !Array.isArray(operacionesData) || operacionesData.length === 0) {
         return res.status(400).json({ error: "Se requiere un arreglo de datos de operaciones." });
     }
-
     const transaction = await dbRegistracionNET.transaction();
     try {
-        // 1. Obtener el último número de multi-operación
-        const result = await transaction.raw("EXEC SP_TraerUltimaMultiOperacion");
-        const lastMultiOp = result[0]?.MaxNumeroMultiOperacion || 0;
+        // 1. Obtener el último número de multi-operación (normalizado)
+        const rawUlt = await transaction.raw("EXEC SP_TraerUltimaMultiOperacion");
+        const rowsUlt = asArray(rawUlt);
+        const lastMultiOp = rowsUlt.length ? toInt(getCol(rowsUlt[0], 'MaxNumeroMultiOperacion', 0)) : 0;
         const nuevaMultiOp = lastMultiOp + 1;
+        console.log(`🔢 [procesarOperaciones] max=${lastMultiOp} → nueva=${nuevaMultiOp}`);
 
         // 2. Recorrer cada operación seleccionada
         for (const opData of operacionesData) {
-            // 3. Insertar en la tabla MultiOperacion
             await transaction.raw("EXEC SP_InsertarMultiOperacion @Operacion_ID=?, @NumeroMultiOperacion=?", [opData.id, nuevaMultiOp]);
-            
-            // 4. Abrir la operación (cambiar su estado y asignar batch)
-            // Asumo que el SP_AbrirOperacion ya cambia el Estado a '1'
-            // AÑADIR EL PARÁMETRO @ErrorOperacion
-            await transaction.raw("EXEC SP_AbrirOperacion @Operacion_ID=?, @Nro_Batch=?, @ErrorOperacion=?", [opData.id, opData.nroBatch, '']); // Puedes pasar un string vacío o un valor por defecto.
+            await transaction.raw("EXEC SP_AbrirOperacion @Operacion_ID=?, @Nro_Batch=?, @ErrorOperacion=?", [opData.id, opData.nroBatch, '']);
         }
-
         await transaction.commit();
-        res.status(200).json({ 
-            success: true, 
-            message: "Operaciones procesadas con éxito.", 
-            multiOperacionId: nuevaMultiOp 
+        res.status(200).json({
+            success: true,
+            message: "Operaciones procesadas con éxito.",
+            multiOperacionId: nuevaMultiOp
         });
-
     } catch (error) {
         await transaction.rollback();
         console.error("Error al procesar operaciones:", error);
         res.status(500).json({ error: "Fallo al procesar las operaciones.", details: error.message });
     }
 };
+
+
+
+
+
+
+
 
 const getOperaciones = async (req, res) => {
     const { maquinaId } = req.params;
@@ -6344,17 +6409,36 @@ const contarOperacionesARegistrarEmbalaje = async (req, res) => {
     }
 };
 
-// ✅ NUEVA FUNCIÓN: Obtener última Multi-Operación
+// // ✅ NUEVA FUNCIÓN: Obtener última Multi-Operación
+// const obtenerUltimaMultiOperacion = async (req, res) => {
+//     try {
+//         const result = await dbRegistracionNET.raw(
+//             `EXEC SP_TraerUltimaMultiOperacion`
+//         );
+        
+//         const ultimaMultiOp = result && result.length > 0 
+//             ? result[0].MaxNumeroMultiOperacion || 0 
+//             : 0;
+        
+//         res.json({ ultimaMultiOperacion: ultimaMultiOp });
+//     } catch (error) {
+//         console.error('Error al obtener última Multi-Operación:', error);
+//         res.status(500).json({ error: error.message });
+//     }
+// };
+
+
+
+
+// ============================================================================
+// ✅✅ CORREGIDO: normaliza recordsets/case con asArray + getCol (antes devolvía 0)
+// ============================================================================
 const obtenerUltimaMultiOperacion = async (req, res) => {
     try {
-        const result = await dbRegistracionNET.raw(
-            `EXEC SP_TraerUltimaMultiOperacion`
-        );
-        
-        const ultimaMultiOp = result && result.length > 0 
-            ? result[0].MaxNumeroMultiOperacion || 0 
-            : 0;
-        
+        const raw = await dbRegistracionNET.raw(`EXEC SP_TraerUltimaMultiOperacion`);
+        const rows = asArray(raw);
+        const ultimaMultiOp = rows.length ? toInt(getCol(rows[0], 'MaxNumeroMultiOperacion', 0)) : 0;
+        console.log('🔢 [UltimaMultiOp] crudo=', JSON.stringify(raw), '| normalizado=', ultimaMultiOp);
         res.json({ ultimaMultiOperacion: ultimaMultiOp });
     } catch (error) {
         console.error('Error al obtener última Multi-Operación:', error);
@@ -6362,13 +6446,106 @@ const obtenerUltimaMultiOperacion = async (req, res) => {
     }
 };
 
-// ✅ NUEVA FUNCIÓN: Procesar Multi-Operación completa
+
+
+
+
+
+// // ✅ NUEVA FUNCIÓN: Procesar Multi-Operación completa
+// const procesarMultiOperacion = async (req, res) => {
+//     const { operacionesData, numeroMultiOperacion, maquina, usuario } = req.body;
+    
+//     console.log('🟢 procesarMultiOperacion llamado:');
+//     console.log('   operacionesData:', operacionesData);
+//     console.log('   numeroMultiOperacion:', numeroMultiOperacion);
+//     console.log('   maquina:', maquina);
+//     console.log('   usuario:', usuario);
+
+//     if (!operacionesData || !Array.isArray(operacionesData) || operacionesData.length === 0) {
+//         return res.status(400).json({ error: 'Se requiere un arreglo de datos de operaciones.' });
+//     }
+
+//     const transaction = await dbRegistracionNET.transaction();
+    
+//     try {
+//         for (const opData of operacionesData) {
+//             console.log(`\n📦 Procesando operación: ${opData.id}`);
+            
+//             // 1. Insertar en la tabla MultiOperacion
+//             await transaction.raw(
+//                 `EXEC SP_InsertarMultiOperacion @Operacion_ID=?, @NumeroMultiOperacion=?`,
+//                 [opData.id, numeroMultiOperacion]
+//             );
+            
+//             // 2. Abrir la operación (cambiar estado y asignar batch)
+//             const result = await transaction.raw(
+//                 `EXEC SP_AbrirOperacion @Operacion_ID=?, @Nro_Batch=?, @ErrorOperacion=? OUTPUT`,
+//                 [opData.id, opData.nroBatch, 0]
+//             );
+            
+//             const errorOperacion = result && result.length > 0 ? result[0].ErrorOperacion : 0;
+            
+//             if (errorOperacion !== 0) {
+//                 throw new Error(`Error al abrir operación ${opData.id}. Código: ${errorOperacion}`);
+//             }
+            
+//             // 3. Registrar log
+//             try {
+//                 await transaction.raw(
+//                     `EXEC SP_RegistroLog @Operacion_ID=?, @Maquina=?, @Formulario=?, @Tipo=?, @Fecha=?, @Usuario=?, @Mensaje=?`,
+//                     [
+//                         opData.id,
+//                         maquina || 'EMB',
+//                         maquina === 'EMB' ? 'frmOperacionesEmbalaje' : 'frmOperacionesSlitter',
+//                         0,
+//                         new Date(),
+//                         usuario || 'sistema',
+//                         `Registra Operación - Abre Batch Multi Nro:${numeroMultiOperacion}`
+//                     ]
+//                 );
+//             } catch (logError) {
+//                 console.warn('⚠️ Error al registrar log (no crítico):', logError.message);
+//             }
+            
+//             console.log(`   ✅ Operación ${opData.id} procesada correctamente`);
+//         }
+
+//         await transaction.commit();
+        
+//         console.log('\n✅ Multi-Operación procesada exitosamente');
+        
+//         res.status(200).json({ 
+//             success: true, 
+//             message: 'Operaciones procesadas con éxito.', 
+//             multiOperacionId: numeroMultiOperacion 
+//         });
+
+//     } catch (error) {
+//         await transaction.rollback();
+//         console.error('❌ Error al procesar Multi-Operación:', error);
+//         res.status(500).json({ 
+//             error: 'Fallo al procesar las operaciones.', 
+//             details: error.message 
+//         });
+//     }
+// };
+
+
+
+
+
+
+
+
+// ============================================================================
+// ✅✅ CORREGIDO: el número se calcula DENTRO de la transacción (paridad VB)
+//    y se devuelve en multiOperacionId. Ya no confía en el número del frontend.
+// ============================================================================
 const procesarMultiOperacion = async (req, res) => {
     const { operacionesData, numeroMultiOperacion, maquina, usuario } = req.body;
-    
     console.log('🟢 procesarMultiOperacion llamado:');
     console.log('   operacionesData:', operacionesData);
-    console.log('   numeroMultiOperacion:', numeroMultiOperacion);
+    console.log('   numeroMultiOperacion (front, solo referencia):', numeroMultiOperacion);
     console.log('   maquina:', maquina);
     console.log('   usuario:', usuario);
 
@@ -6377,29 +6554,33 @@ const procesarMultiOperacion = async (req, res) => {
     }
 
     const transaction = await dbRegistracionNET.transaction();
-    
     try {
+        // ✅ VB btnProcesar_Click: busca el último nro de multioperación y suma 1
+        const rawUlt = await transaction.raw(`EXEC SP_TraerUltimaMultiOperacion`);
+        const rowsUlt = asArray(rawUlt);
+        const maxActual = rowsUlt.length ? toInt(getCol(rowsUlt[0], 'MaxNumeroMultiOperacion', 0)) : 0;
+        const nuevaMultiOp = maxActual + 1;
+        console.log(`🔢 [procesarMultiOperacion] maxActual=${maxActual} → nuevaMultiOp=${nuevaMultiOp}`);
+
         for (const opData of operacionesData) {
             console.log(`\n📦 Procesando operación: ${opData.id}`);
-            
+
             // 1. Insertar en la tabla MultiOperacion
             await transaction.raw(
                 `EXEC SP_InsertarMultiOperacion @Operacion_ID=?, @NumeroMultiOperacion=?`,
-                [opData.id, numeroMultiOperacion]
+                [opData.id, nuevaMultiOp]
             );
-            
+
             // 2. Abrir la operación (cambiar estado y asignar batch)
             const result = await transaction.raw(
                 `EXEC SP_AbrirOperacion @Operacion_ID=?, @Nro_Batch=?, @ErrorOperacion=? OUTPUT`,
                 [opData.id, opData.nroBatch, 0]
             );
-            
-            const errorOperacion = result && result.length > 0 ? result[0].ErrorOperacion : 0;
-            
+            const errorOperacion = result && result.length > 0 ? toInt(getCol(result[0], 'ErrorOperacion', 0)) : 0;
             if (errorOperacion !== 0) {
                 throw new Error(`Error al abrir operación ${opData.id}. Código: ${errorOperacion}`);
             }
-            
+
             // 3. Registrar log
             try {
                 await transaction.raw(
@@ -6411,35 +6592,33 @@ const procesarMultiOperacion = async (req, res) => {
                         0,
                         new Date(),
                         usuario || 'sistema',
-                        `Registra Operación - Abre Batch Multi Nro:${numeroMultiOperacion}`
+                        `Registra Operación - Abre Batch Multi Nro:${nuevaMultiOp}`
                     ]
                 );
             } catch (logError) {
                 console.warn('⚠️ Error al registrar log (no crítico):', logError.message);
             }
-            
             console.log(`   ✅ Operación ${opData.id} procesada correctamente`);
         }
 
         await transaction.commit();
-        
-        console.log('\n✅ Multi-Operación procesada exitosamente');
-        
-        res.status(200).json({ 
-            success: true, 
-            message: 'Operaciones procesadas con éxito.', 
-            multiOperacionId: numeroMultiOperacion 
+        console.log(`\n✅ Multi-Operación #${nuevaMultiOp} procesada exitosamente`);
+        res.status(200).json({
+            success: true,
+            message: 'Operaciones procesadas con éxito.',
+            multiOperacionId: nuevaMultiOp
         });
-
     } catch (error) {
         await transaction.rollback();
         console.error('❌ Error al procesar Multi-Operación:', error);
-        res.status(500).json({ 
-            error: 'Fallo al procesar las operaciones.', 
-            details: error.message 
+        res.status(500).json({
+            error: 'Fallo al procesar las operaciones.',
+            details: error.message
         });
     }
 };
+
+
 
 
 // ============================================================================
